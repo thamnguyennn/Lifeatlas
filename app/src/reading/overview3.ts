@@ -15,6 +15,7 @@ import { EL_MANY, EL_NONE, EL_FEW, EL_EVEN, EL_NONE_SHORT } from "./content/elem
 import { LAGNA_LOOK, EL_NB, PLANET_NB, AREA_NB, SUN_NB, MOON_NB } from "./content/overview-nblm.ts";
 import { HOUSE_TAG, AREA_EXAMPLE } from "./content/houses-signs.ts";
 import { NAK } from "./content/nakshatra.ts";
+import { LAGNA_LAYER, SUN_LAYER, MOON_LAYER, ROLE, PART_NAME, EL_CLAUSE, SCENE_START, SCENE_AIM, SCENE_HEART_PULL, SCENE_HEART_WITH, SCENE_CHOICE, SCENE_CHOICE_HEART, PULL_NOTE, ALIKE_NOTE, FEED_NOTE, SIDE_NOTE, GAP_NOTE, WHERE, type Point } from "./content/three-layers.ts";
 import { PLANET_IN_HOUSE } from "./content/planet-in-house.ts";
 import { stability } from "./stability.ts";
 import { computeNatal } from "../engine/core.ts";
@@ -785,87 +786,204 @@ function trimPassage(t: string, k = 4): string {
   return (out.length > 2 ? out : ss.slice(0, k)).join(" ");
 }
 /** The part of a "… ở nhà N, nên X" sentence after "nên", as its own sentence. */
-const afterNen = (t: string) => { const i = t.indexOf(", nên "); return i < 0 ? t : t.slice(i + 6).replace(/^./, (c) => c.toUpperCase()); };
+const afterNen = (t: string) => { const i = t.indexOf(", nên "), j = t.indexOf(": "); const r = i >= 0 ? t.slice(i + 6) : j >= 0 ? t.slice(j + 2) : t; return r.replace(/^./, (c) => c.toUpperCase()); };
+/** A part with nothing to add to its sign still reads as two short paragraphs. */
+const twoAtLeast = (out: string[]) => { if (out.length > 1) return out; const ss = sentences(out[0]); return ss.length > 2 ? [ss.slice(0, 2).join(" "), ss.slice(2).join(" ")] : out; };
 
-function lagnaPart(ctx: Ctx, f: Facts): { paragraphs: string[]; details: string[] } {
-  const n = ctx.n, L = n.lagna.sign, out: string[] = [], det: string[] = [];
-  out.push(trimPassage(LAGNA_LOOK[L] || LAGNA_SIGN[L], 3));
-  const nk = lagnaNak(ctx), more: string[] = [];
-  det.push(`Cung mọc ${SIGNS[L]} ${fmtDeg(n.lagna.deg)}; chủ cung mọc ${nameOf(SIGN_LORD[L])} ở ${SIGNS[f.planets[SIGN_LORD[L]].sign]}, nhà ${f.planets[SIGN_LORD[L]].house}.`);
+// ------------------------------------------------------------------ v4.4: three layers, each answering one question
+// Cung Mọc: how you step into something new and what others notice. Mặt Trời: what you value and pursue on purpose.
+// Mặt Trăng: how you feel, what makes you feel safe, how you get your balance back. The sign gives the base answer
+// (content/three-layers.ts); the rest of the chart adds to it only where it answers the same question.
+
+/** Content syllables of a sentence, for spotting two sentences that say the same thing. */
+const STOP = new Set("bạn của và là có một những các khi thì mà cho với được không người này đó nên cũng rất như để ở lại đã đang sẽ".split(" "));
+const syl = (t: string) => new Set(t.toLowerCase().replace(/[.,:;!?()“”"]/g, " ").split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)));
+const COMMON2 = new Set(["cảm xúc", "người khác", "bên trong", "căng thẳng", "lựa chọn", "mọi người", "một việc", "điều mình", "lòng bạn"]);
+const bigrams = (t: string) => { const w = t.toLowerCase().replace(/[.,:;!?()“”"]/g, " ").split(/\s+/).filter(Boolean); const o = new Set<string>(); for (let i = 1; i < w.length; i++) { const g = `${w[i - 1]} ${w[i]}`; if (!STOP.has(w[i - 1]) && !STOP.has(w[i]) && !COMMON2.has(g)) o.add(g); } return o; };
+function sameIdea(a: string, b: string): boolean {
+  const A = syl(a), B = syl(b); if (!A.size || !B.size) return false;
+  let k = 0; for (const w of A) if (B.has(w)) k++;
+  if (k / Math.min(A.size, B.size) >= 0.6) return true;
+  const GA = bigrams(a), GB = bigrams(b); let g = 0; for (const x of GA) if (GB.has(x)) g++;
+  return g >= 2;
+}
+/** Adds the sentences of `t` that do not repeat an idea already in `pool`. */
+function addFresh(out: string[], t: string, pool: string[]) {
+  for (const x of sentences(t)) if (x && !pool.some((y) => sameIdea(x, y))) { out.push(x); pool.push(x); }
+}
+/** Whether the rising sign holds across the birth-time window. */
+function lagnaFirm(ctx: Ctx): boolean {
+  if (ctx.noTime) return false;
+  const n = ctx.n, w = Math.max(1, ctx.windowMin);
+  return [-w, w].every((d) => computeNatal(n.utcMs + d * 60_000, n.lat, n.lon).lagna.sign === n.lagna.sign);
+}
+
+function lagnaPart(ctx: Ctx, f: Facts, pool: string[]): { paragraphs: string[]; details: string[] } {
+  const n = ctx.n, L = n.lagna.sign, det: string[] = [];
+  const base = LAGNA_LAYER[L].text; pool.push(...sentences(base));
+  const LLid = SIGN_LORD[L], LL = f.planets[LLid];
+  det.push(`Cung mọc ${SIGNS[L]} ${fmtDeg(n.lagna.deg)}; chủ cung mọc ${nameOf(LLid)} ở ${SIGNS[LL.sign]}, nhà ${LL.house}, ${DIGNITY_VI[LL.dignity].toLowerCase()}.`);
+  const more: string[] = [];
+  // the lord of the rising sign: how sure of yourself you are when you start
+  const quick = ["fire", "air"].includes(ELEMENT_OF(L));
+  if (strongish(LL) && LL.house && ![6, 8, 12].includes(LL.house)) { addFresh(more, quick ? "Phần lớn thời gian, bạn tin vào khả năng của mình khi bắt đầu một việc mới, và sự tự tin ấy có cơ sở." : "Sự thận trọng ấy không phải vì thiếu tự tin: khi đã bắt đầu, bạn tin vào khả năng của mình và có cơ sở để tin.", pool); det.push(`Chủ cung mọc ${condWord(LL)} → sự tự tin khi bắt đầu.`); }
+  else if (weakish(LL) || (LL.house && [6, 8, 12].includes(LL.house))) { addFresh(more, quick ? "Dù vẻ ngoài nhanh nhẹn và tự tin, bên trong bạn có thể chưa thật tin vào khả năng của mình; sự chắc tay thường chỉ đến sau vài lần làm thử." : "Lúc mới bắt đầu, bạn có thể dè dặt hơn khả năng thật của mình; sau vài lần làm thử, bạn mới thấy chắc tay.", pool); det.push(`Chủ cung mọc ${LL.house && [6, 8, 12].includes(LL.house) ? `ở nhà ${LL.house} (nhà khó)` : condWord(LL)} → khởi đầu dè dặt hơn khả năng thật.`); }
+  const nk = lagnaNak(ctx);
   if (nk) {
     const NL = f.planets[nk.lord];
-    more.push(NAK[nk.index].face.replace(/\.$/, "") + ".");
+    addFresh(more, NAK[nk.index].face.replace(/^Người ta (thấy|cảm nhận) ở bạn /, "Ngoài ra, nhiều người còn $1 ở bạn ").replace(/\.$/, "") + ".", pool);
     if (NL.house === 1 || strongish(NL)) more.push("Nét này hiện ra rất rõ, ngay từ lần gặp đầu.");
     else if (weakish(NL)) more.push("Nét này thường chỉ lộ ra khi người ta đã quen bạn một thời gian.");
-    det.push(`Chòm sao của cung mọc: ${nakName(nk.name)} pada ${nk.pada}; chủ chòm sao ${nameOf(nk.lord)} ${NL.house === 1 ? "đứng ngay trên cung mọc" : `ở nhà ${NL.house}`}, ${DIGNITY_VI[NL.dignity].toLowerCase()} → sắc thái “${NAK[nk.index].face.replace(/^Người ta thấy ở bạn /, "").replace(/\.$/, "")}”.`);
+    det.push(`Chòm sao của cung mọc: ${nakName(nk.name)} pada ${nk.pada}; chủ chòm sao ${nameOf(nk.lord)} ${NL.house === 1 ? "đứng ngay trên cung mọc" : `ở nhà ${NL.house}`}, ${DIGNITY_VI[NL.dignity].toLowerCase()} → sắc thái “${NAK[nk.index].face.replace(/^Người ta (thấy|cảm nhận) ở bạn /, "").replace(/\.$/, "")}”.`);
   } else det.push("Trong khoảng sai số giờ sinh, cung mọc có thể rơi vào hai chòm sao khác nhau, nên phần này không dùng chi tiết chòm sao.");
   const occ = f.houses[0]?.occupants.filter((id) => id !== nk?.lord) ?? [];
   const asp = (f.houses[0]?.aspects ?? []).filter((id) => !f.houses[0].occupants.includes(id) && FACE_LOOK[id]);
-  if (occ.length) { more.push(`Bạn còn mang ${occ.slice(0, 2).map((id) => FACE_ADD[id]).join(", cùng với ")}.`); det.push(`Hành tinh trên cung mọc: ${joinVi(occ.map(nameOf))}.`); }
-  if (asp.length) { more.push(FACE_LOOK[asp[0]]); det.push(`Góc chiếu vào cung mọc: ${joinVi(asp.map(nameOf))}.`); }
-  if (more.length) out.push(more.join(" "));
-  return { paragraphs: out.map(noPast).filter(Boolean), details: det };
+  if (occ.length) { addFresh(more, `Người khác cũng dễ nhận ra ở bạn ${occ.slice(0, 2).map((id) => FACE_ADD[id]).join(", cùng với ")}.`, pool); det.push(`Hành tinh trên cung mọc: ${joinVi(occ.map(nameOf))}.`); }
+  if (asp.length) { addFresh(more, FACE_LOOK[asp[0]], pool); det.push(`Góc chiếu vào cung mọc: ${joinVi(asp.map(nameOf))}.`); }
+  if (!lagnaFirm(ctx)) det.push("Trong khoảng sai số giờ sinh, cung mọc có thể đổi sang cung kế bên; phần Bức tranh tổng thể không dựa vào Cung Mọc.");
+  const out = [base]; if (more.length) out.push(more.slice(0, 4).join(" "));
+  return { paragraphs: twoAtLeast(out.map(noPast).filter(Boolean)), details: det };
 }
 
-function sunPart(ctx: Ctx, f: Facts): { paragraphs: string[]; details: string[] } {
-  const n = ctx.n, S = n.grahas.sun.sign, sun = f.planets.sun, out: string[] = [], det: string[] = [];
-  const nb = SUN_NB[S] && SUN_NB[S] !== "Đang cập nhật." ? paras(SUN_NB[S])[0] : SUN_SIGN[S];
-  const sameAsLagna = !ctx.noTime && n.lagna.sign === S;
-  out.push(sameAsLagna ? `Mặt Trời cũng ở ${SIGNS[S]}, nên chất của cung này đi từ vẻ ngoài vào tận bản ngã. ${sentences(trimPassage(nb))[0] ?? ""}` : trimPassage(nb));
+function sunPart(ctx: Ctx, f: Facts, pool: string[]): { paragraphs: string[]; details: string[] } {
+  const n = ctx.n, S = n.grahas.sun.sign, sun = f.planets.sun, det: string[] = [];
+  const base = SUN_LAYER[S].text; pool.push(...sentences(base));
   const m: string[] = [];
   const nk = sun.g.nak, NL = f.planets[nk.lord];
-  const nakTrait = lowerFirst(NAKSHATRA_TEXT[nk.index].split(": ").slice(1).join(": "));
-  if (nakTrait) m.push(nk.lord === "sun" ? `Bạn có nguyên tắc riêng rất rõ: ${nakTrait}` : `Ở bạn còn có một nét riêng: ${nakTrait}`);
   det.push(`Mặt Trời ${SIGNS[S]} ${fmtDeg(sun.g.deg)}${sun.house ? `, nhà ${sun.house}` : ""}, ${DIGNITY_VI[sun.dignity].toLowerCase()}${sun.sb ? `, Shadbala ${Math.round(sun.sb.ratio * 100)}%` : ""}.`);
   det.push(`Chòm sao: ${nakName(nk.name)} pada ${nk.pada}, chủ chòm sao ${nameOf(nk.lord)}${nk.lord !== "sun" ? ` (${condWord(NL)})` : " (chính Mặt Trời)"}.`);
+  // the house: the part of life where you want your effort to count
   const hidden = !ctx.noTime && sun.house === 12;
-  if (!ctx.noTime && sun.house) m.push(afterNen(SUN_IN[sun.house - 1]));
+  if (!ctx.noTime && sun.house) { addFresh(m, afterNen(SUN_IN[sun.house - 1]), pool); det.push(`Nhà ${sun.house} của Mặt Trời → nơi bạn muốn công sức của mình được tính.`); }
   if ((sun.dignity === "enemy" || sun.dignity === "debilitated") && !hidden) m.push("Sức mạnh ấy không ồn ào: nó cần thời gian mới hiện rõ, nhưng đã hiện thì bền.");
   else if (hidden && (sun.dignity === "enemy" || sun.dignity === "debilitated")) m.push("Đó không phải vì bạn yếu; bạn chỉ chọn cách làm việc lặng lẽ.");
   else if (["exalted", "own", "moolatrikona"].includes(sun.dignity)) m.push("Ý chí của bạn rõ và vững: khi đã muốn điều gì, bạn thường theo được tới cùng.");
   const mate = sun.conj.find((o) => conjOf("sun", o) && o !== "moon");
-  if (mate) { const c = conjOf("sun", mate)!; m.push(conjPlain(c.gift, c.care)); det.push(`Mặt Trời đồng cung ${nameOf(mate)}.`); }
-  out.push(m.join(" "));
-  return { paragraphs: out.map(noPast).filter(Boolean), details: det };
+  if (mate) { const c = conjOf("sun", mate)!; addFresh(m, conjPlain(c.gift, c.care), pool); det.push(`Mặt Trời đồng cung ${nameOf(mate)}.`); }
+  const out = [base]; if (m.length) out.push(m.slice(0, 4).join(" "));
+  return { paragraphs: twoAtLeast(out.map(noPast).filter(Boolean)), details: det };
 }
 
-function moonPart(ctx: Ctx, f: Facts): { paragraphs: string[]; details: string[] } {
-  const n = ctx.n, M = n.grahas.moon.sign, moon = f.planets.moon, out: string[] = [], det: string[] = [];
-  const nb = MOON_NB[M] && MOON_NB[M] !== "Đang cập nhật." ? paras(MOON_NB[M])[0] : MOON_SIGN[M];
-  const shared = M === n.grahas.sun.sign || (!ctx.noTime && M === n.lagna.sign);
-  out.push(shared ? `Mặt Trăng cũng ở ${SIGNS[M]}, nên cảm xúc của bạn nói cùng một tiếng nói với ${M === n.grahas.sun.sign ? "ý chí" : "vẻ ngoài"}. ${sentences(stripLead(keepSoft(nb))).slice(1, 3).join(" ")}`.trim() : trimPassage(nb));
+function moonPart(ctx: Ctx, f: Facts, pool: string[]): { paragraphs: string[]; details: string[] } {
+  const n = ctx.n, M = n.grahas.moon.sign, moon = f.planets.moon, det: string[] = [];
+  const base = MOON_LAYER[M].text; pool.push(...sentences(base));
   const m: string[] = [];
   const nk = moon.g.nak, nm = nk.name;
   det.push(`Mặt Trăng ${SIGNS[M]} ${fmtDeg(moon.g.deg)}${moon.house ? `, nhà ${moon.house}` : ""}, ${DIGNITY_VI[moon.dignity].toLowerCase()}${moon.sb ? `, Shadbala ${Math.round(moon.sb.ratio * 100)}% (hạng ${moon.sb.rank}/7)` : ""}.`);
   det.push(`Chòm sao: ${nakName(nm)} pada ${nk.pada}, chủ chòm sao ${nameOf(nk.lord)}.`);
+  // the house: where the heart finds its footing
+  if (!ctx.noTime && moon.house) { addFresh(m, afterNen(MOON_IN[moon.house - 1]), pool); det.push(`Nhà ${moon.house} của Mặt Trăng → nơi lòng bạn tìm chỗ dựa.`); }
+  let deep = false;
   if (nk.index === n.grahas.sun.nak.index) m.push("Điều bạn tin và điều bạn cảm gần như là một; sức mạnh ở đây là sự nhất quán, còn điều cần giữ là chừa chỗ cho một góc nhìn khác.");
   else {
     const soul = sentences(NAK[nk.index].soul).filter((x) => !x.includes(nm) && !x.includes(nakName(nm)) && !/thuộc (về )?[A-Z]|là (sao|thầy|ngọn|lửa)|Điều cần tập|điều cần tập/.test(x)).slice(0, 2).join(" ");
-    if (soul) m.push(`Sâu hơn một chút, ${lowerFirst(soul)}`);
+    const lead = `Sâu hơn một chút, ${lowerFirst(soul)}`;
+    if (soul && !sentences(lead).some((x) => pool.some((y) => sameIdea(x, y)))) { m.push(lead); pool.push(...sentences(lead)); deep = true; }
   }
-  if (nk.lord !== "rahu" && nk.lord !== "ketu" && strongish(f.planets[nk.lord])) { m.push("Phần sâu ấy lại có chỗ dựa vững, nên bạn chịu đựng được nhiều hơn mình tưởng."); det.push(`Chủ chòm sao ${nameOf(nk.lord)} ${condWord(f.planets[nk.lord])}.`); }
+  const e0 = mod(n.grahas.moon.lon - n.grahas.sun.lon, 360), thin = Math.min(e0, 360 - e0) < 72 || moon.sb?.rank === 7;
+  if (deep && !thin && nk.lord !== "rahu" && nk.lord !== "ketu" && strongish(f.planets[nk.lord])) { m.push("Phần sâu ấy lại có chỗ dựa vững, nên bạn chịu đựng được nhiều hơn mình tưởng."); det.push(`Chủ chòm sao ${nameOf(nk.lord)} ${condWord(f.planets[nk.lord])}.`); }
   const LL = ctx.noTime ? null : SIGN_LORD[n.lagna.sign];
   if (LL && LL !== "moon" && moon.conj.includes(LL)) { m.push("Điều bạn cảm và điều bạn nghĩ đi rất sát nhau, nên bạn khó giả vờ vui khi trong lòng không vui."); det.push(`Mặt Trăng đồng cung ${nameOf(LL)}, chủ cung mọc.`); }
-  else { const mate = moon.conj.find((o) => conjOf("moon", o) && o !== "sun"); if (mate) { const c = conjOf("moon", mate)!; m.push(conjPlain(c.gift, c.care)); det.push(`Mặt Trăng đồng cung ${nameOf(mate)}.`); } }
-  if (m.length) out.push(m.join(" "));
-  // strength and light
+  else { const mate = moon.conj.find((o) => conjOf("moon", o) && o !== "sun"); if (mate) { const c = conjOf("moon", mate)!; addFresh(m, conjPlain(c.gift, c.care), pool); det.push(`Mặt Trăng đồng cung ${nameOf(mate)}.`); } }
+  const out = [base]; if (m.length) out.push(m.slice(0, 4).join(" "));
+  // strength and light: how fast the heart refills
   const e = mod(n.grahas.moon.lon - n.grahas.sun.lon, 360), gap = Math.min(e, 360 - e);
   const weakest = moon.sb && moon.sb.rank === 7;
   const disp = f.planets[SIGN_LORD[M]];
   det.push(`Mặt Trăng cách Mặt Trời ${gap.toFixed(0)}° (${gap < 72 ? "dưới 72°, trăng mỏng" : "trên 72°, trăng đủ sáng"}).`);
   if (gap < 72 || weakest) {
-    out.push(`Nguồn năng lượng cảm xúc của bạn mỏng hơn những gì người khác thấy: sau những ngày căng thẳng bạn dễ cạn sức, nên giấc ngủ đủ, nhịp nghỉ đều và những người làm bạn thấy an toàn quan trọng với bạn hơn với nhiều người.${isGood(disp) ? " Điều tốt là khi được nghỉ đúng cách, bạn hồi lại khá nhanh." : ""}`);
+    out.push(`Có một điều mình muốn bạn biết: nguồn năng lượng cảm xúc của bạn mỏng hơn những gì người khác thấy. Sau những ngày căng thẳng bạn dễ cạn sức, nên giấc ngủ đủ, nhịp nghỉ đều và những người làm bạn thấy an toàn quan trọng với bạn hơn với nhiều người.${isGood(disp) ? " Điều tốt là khi được nghỉ đúng cách, bạn hồi lại khá nhanh." : ""}`);
     if (isGood(disp)) det.push(`Chủ cung của Mặt Trăng, ${nameOf(disp.id)}, ${condWord(disp)}: yếu tố bù.`);
   }
-  return { paragraphs: out.map(noPast).filter(Boolean), details: det };
+  return { paragraphs: twoAtLeast(out.map(noPast).filter(Boolean)), details: det };
+}
+
+// ------------------------------------------------------------------ Bức tranh tổng thể: one core insight
+type El4 = "fire" | "earth" | "air" | "water";
+const FEEDS = (a: El4, b: El4) => (a === "fire" && b === "air") || (a === "air" && b === "fire") ? "fire-air" : (a === "earth" && b === "water") || (a === "water" && b === "earth") ? "earth-water" : null;
+function coreInsight(ctx: Ctx, f: Facts): { text: string; why: string[] } {
+  const n = ctx.n, why: string[] = [];
+  const firm = lagnaFirm(ctx);
+  const has: Point[] = [...(firm ? ["L" as Point] : []), "S", ...(!ctx.uncertainMoon ? ["M" as Point] : [])];
+  const signOf = (p: Point) => (p === "L" ? n.lagna.sign : p === "S" ? n.grahas.sun.sign : n.grahas.moon.sign);
+  const el = (p: Point) => ELEMENT_OF(signOf(p)) as El4;
+  const pre: string[] = [];
+  if (ctx.noTime) pre.push(`Vì chưa có giờ sinh, mình chưa đọc được Cung Mọc, tức là cách bạn bước vào một tình huống mới; nhận định dưới đây chỉ dựa trên ${has.includes("M") ? "Mặt Trời và Mặt Trăng" : "Mặt Trời"}.`);
+  else if (!firm) pre.push("Giờ sinh của bạn nằm sát lúc cung mọc đổi cung, nên mình không dựa vào Cung Mọc ở đây; nhận định dưới đây dựa trên Mặt Trời và Mặt Trăng.");
+  if (!has.includes("M")) {
+    const e = el("S");
+    why.push("Chỉ có Mặt Trời đủ chắc: không so được giữa các điểm.");
+    return { text: [...pre, `Điều chắc chắn nhất là ${EL_CLAUSE.S[e]}. ${sentences(ALIKE_NOTE[e])[0]} Khi có thêm giờ sinh, bức tranh này sẽ đầy đủ hơn.`].join(" "), why };
+  }
+  type Cand = { s: number; build: () => string; note: string };
+  const cands: Cand[] = [];
+  // a clear gap in strength between the Sun and the Moon
+  const sun = f.planets.sun, moon = f.planets.moon;
+  const e = mod(n.grahas.moon.lon - n.grahas.sun.lon, 360), gap = Math.min(e, 360 - e);
+  const moonLow = weakish(moon) || gap < 72 || (moon.sb?.rank === 7);
+  const moonHigh = strongish(moon) && gap >= 72;
+  if (strongish(sun) && moonLow) cands.push({ s: 3, build: () => GAP_NOTE.willOverHeart, note: `Mặt Trời ${condWord(sun)}, Mặt Trăng yếu sáng hoặc yếu lực (cách Mặt Trời ${gap.toFixed(0)}°${moon.sb ? `, Shadbala hạng ${moon.sb.rank}/7` : ""}) → ý chí mạnh hơn sức bền cảm xúc.` });
+  else if (moonHigh && weakish(sun)) cands.push({ s: 3, build: () => GAP_NOTE.heartOverWill, note: `Mặt Trăng ${condWord(moon)} và đủ sáng, Mặt Trời ${condWord(sun)} → lòng vững hơn ý chí khẳng định mình.` });
+  // pairs of points: the same sign or element reinforce, clashing elements pull
+  const pairs: ["LM" | "LS" | "SM", Point, Point, number][] = [["LM", "L", "M", 0.2], ["SM", "S", "M", 0.1], ["LS", "L", "S", 0]];
+  for (const [key, A, B, w] of pairs) {
+    if (!has.includes(A) || !has.includes(B)) continue;
+    const ea = el(A), eb = el(B), C = (["L", "S", "M"] as Point[]).find((x) => x !== A && x !== B)!;
+    const rel = relOf(signOf(A), signOf(B));
+    const head = `${PART_NAME[A]} ${SIGNS[signOf(A)]} (${ELEMENT_VI[ea]}) – ${PART_NAME[B]} ${SIGNS[signOf(B)]} (${ELEMENT_VI[eb]}), cung thứ ${rel}`;
+    const scene = (heart: Record<El4, string>, aim: string) => key === "LM" ? `Chẳng hạn, ${SCENE_START[ea]}, ${heart === SCENE_HEART_PULL ? "nhưng" : "và"} ${heart[eb]}.`
+      : key === "LS" ? `Chẳng hạn, ${SCENE_START[ea]}, ${aim}`
+      : `Chẳng hạn, khi đứng trước một lựa chọn lớn, ${SCENE_CHOICE[ea]}, ${heart === SCENE_HEART_PULL ? `còn ${SCENE_CHOICE_HEART[eb]}` : `và ${SCENE_HEART_WITH[eb]}`}.`;
+    if (ea === eb) {
+      const same = signOf(A) === signOf(B);
+      const all3 = has.length === 3 && el(C) === ea;
+      cands.push({ s: (same ? 2.6 : 2.2) + w + (all3 ? 0.3 : 0), note: `${head}: ${same ? "cùng cung" : "cùng nguyên tố"}${all3 ? `, và ${PART_NAME[C]} cũng thuộc ${ELEMENT_VI[ea]}` : ""} → ${all3 ? "cả ba tầng" : "hai tầng"} củng cố nhau.`, build: () => {
+        const [gain, ...risk] = sentences(ALIKE_NOTE[ea]);
+        const ec = has.includes(C) ? el(C) : null;
+        const clashC = ec && ec !== ea && !FEEDS(ec, ea);
+        return [all3 ? `Điều nổi bật nhất là cả ba tầng của bạn cùng chung một nhịp: ${EL_CLAUSE.L[ea]}, ${EL_CLAUSE.S[ea]}, và ${EL_CLAUSE.M[ea]}.`
+          : `Điều nổi bật nhất là ${ROLE[A]} và ${ROLE[B]} ${same ? "gần như cùng một chất" : "đi cùng một hướng"}: ${EL_CLAUSE[A][ea]}, và ${EL_CLAUSE[B][eb]}.`,
+          scene(SCENE_HEART_WITH, `và ${SCENE_AIM[eb]}, nên hai phần ấy hiếm khi cản nhau.`), gain,
+          clashC ? `Phần giữ cho bạn cân bằng là ${ROLE[C]}: ${EL_CLAUSE[C][ec!]}, nên khi thấy mình đi quá đà, hãy nghe phần ấy.` : risk.join(" ")].join(" ");
+      } });
+    } else if (FEEDS(ea, eb)) {
+      cands.push({ s: 1.4 + w, note: `${head}: ${ELEMENT_VI[ea]} và ${ELEMENT_VI[eb]} nuôi nhau → bổ sung cho nhau.`, build: () =>
+        [`Điều nổi bật nhất là ${ROLE[A]} và ${ROLE[B]} bổ sung cho nhau: ${EL_CLAUSE[A][ea]}, còn ${EL_CLAUSE[B][eb]}.`,
+          scene(SCENE_HEART_WITH, `và ${SCENE_AIM[eb]}, nên hai phần ấy hiếm khi cản nhau.`), FEED_NOTE[FEEDS(ea, eb)!]].join(" ") });
+    } else {
+      const hard = [6, 8].includes(rel) || [6, 8].includes(relOf(signOf(B), signOf(A)));
+      cands.push({ s: 2 + w + (hard ? 0.4 : 0), note: `${head}: ${ELEMENT_VI[ea]} và ${ELEMENT_VI[eb]} khác nhịp${hard ? ", lại ở thế 6–8" : ""} → giằng co.`, build: () => {
+        const ec = has.includes(C) ? el(C) : null;
+        const side = ec === ea && ec !== eb ? A : ec === eb && ec !== ea ? B : null;
+        return [`Điều đáng chú ý nhất là một sự giằng co giữa ${ROLE[A]} và ${ROLE[B]}: ${EL_CLAUSE[A][ea]}, trong khi ${EL_CLAUSE[B][eb]}.`,
+          scene(SCENE_HEART_PULL, `nhưng ${SCENE_AIM[eb]}.`), PULL_NOTE[key], ...(side ? [SIDE_NOTE[`${C}:${side}`]] : [])].join(" ");
+      } });
+    }
+  }
+  cands.sort((a, b) => b.s - a.s);
+  const best = cands[0];
+  why.push(best.note);
+  for (const c of cands.slice(1)) why.push(`Không chọn: ${c.note}`);
+  return { text: [...pre, best.build()].join(" "), why };
 }
 
 function readExplore(ctx: Ctx, f: Facts): Explore {
   const n = ctx.n, S = n.grahas.sun.sign, M = n.grahas.moon.sign, L = ctx.noTime ? null : n.lagna.sign;
   const parts: Explore["parts"] = [];
-  if (L !== null) parts.push({ key: "lagna", title: `Cung Mọc ${SIGNS[L]}`, role: "Thân thể & Khí chất", sign: L, ...lagnaPart(ctx, f) });
-  parts.push({ key: "sun", title: `Mặt Trời ${SIGNS[S]}`, role: "Bản ngã & Linh hồn", sign: S, ...sunPart(ctx, f) });
-  if (!ctx.uncertainMoon) parts.push({ key: "moon", title: `Mặt Trăng ${SIGNS[M]}`, role: "Tâm trí & Cảm xúc", sign: M, ...moonPart(ctx, f) });
+  const pool: string[] = [];
+  if (L !== null) parts.push({ key: "lagna", title: `Cung Mọc ${SIGNS[L]}`, role: "Cách bạn bước vào điều mới", sign: L, ...lagnaPart(ctx, f, pool) });
+  parts.push({ key: "sun", title: `Mặt Trời ${SIGNS[S]}`, role: "Điều bạn coi trọng và theo đuổi", sign: S, ...sunPart(ctx, f, pool) });
+  if (!ctx.uncertainMoon) parts.push({ key: "moon", title: `Mặt Trăng ${SIGNS[M]}`, role: "Cách lòng bạn cảm và hồi lại", sign: M, ...moonPart(ctx, f, pool) });
+  // a trait that comes up in two layers is said once; the second time, only where it shows this time
+  const layerOf = (k: string, sg: number) => (k === "lagna" ? LAGNA_LAYER : k === "sun" ? SUN_LAYER : MOON_LAYER)[sg];
+  for (let i = 1; i < parts.length; i++) {
+    const me = layerOf(parts[i].key, parts[i].sign);
+    const prev = parts.slice(0, i).find((q) => layerOf(q.key, q.sign).theme === me.theme);
+    if (!prev) continue;
+    const pl = layerOf(prev.key, prev.sign);
+    parts[i].paragraphs[0] = `Cũng là chuyện ${me.theme}, nhưng ở ${PART_NAME[prev.key === "lagna" ? "L" : prev.key === "sun" ? "S" : "M"]} đó là ${pl.angle}; còn ở đây, nó nằm ${WHERE[parts[i].key]}. ${parts[i].paragraphs[0]}`;
+    parts[i].details.push(`Cùng chủ đề “${me.theme}” với ${prev.title}: nói một lần, ở đây chỉ nêu góc khác.`);
+  }
 
   // ---- highlights, one or two sentences each
   const highlights: Explore["highlights"] = [];
@@ -911,24 +1029,9 @@ function readExplore(ctx: Ctx, f: Facts): Explore {
     highlights.push({ key: "areas", title: "Lĩnh vực được nhấn mạnh", text: t });
   }
 
-  // ---- the whole picture: who you are outside, what you value, what your heart needs, where your strength is, what to keep in mind
-  const pic: string[] = [];
-  if (L !== null) pic.push(`Người mới gặp thường thấy ở bạn một người ${FACE[L]}.`);
-  pic.push(`${L !== null ? "Bên trong, điều" : "Điều"} bạn thật sự coi trọng là ${SELF[S]}${!ctx.uncertainMoon ? `, còn lòng bạn ${HEART[M]}` : ""}.`);
-  const strong = pillars[0] ? CAPACITY[pillars[0]] : "";
-  let areaSays = "";
-  if (L !== null) {
-    const { total, byArea } = focusWeights(f);
-    const top1 = FOCUS_AREAS.map((a, i) => ({ a, excess: byArea[i] / total - a.houses.length / 12 })).sort((x, y) => y.excess - x.excess)[0];
-    if (top1.excess >= 0.08) areaSays = top1.a.says;
-  }
-  if (strong && areaSays) pic.push(`Điểm tựa lớn nhất của bạn là ${strong}, và phần lớn tâm sức đời bạn dồn vào ${areaSays}.`);
-  else if (strong) pic.push(`Điểm tựa lớn nhất của bạn là ${strong}.`);
-  else if (areaSays) pic.push(`Phần lớn tâm sức đời bạn dồn vào ${areaSays}.`);
-  const tens = traits(ctx, f).find((x) => x.kind === "tension");
-  const careBits = [tens ? tens.clause : "", lacking.length ? EL_NONE_SHORT[lacking[0]] : ""].filter(Boolean);
-  if (careBits.length) pic.push(`Điều nên nhớ: ${careBits.join("; và ")}.`);
-  const summary = pic.join(" ");
+  // ---- the whole picture: one core insight about how the layers live together, not a recap of them
+  const core = coreInsight(ctx, f);
+  const summary = core.text;
 
   // ---- the data underneath, shown once, folded
   const basis: Explore["basis"] = [];
@@ -954,5 +1057,9 @@ function readExplore(ctx: Ctx, f: Facts): Explore {
     const { total, byArea } = focusWeights(f);
     basis.push({ h: "Trọng lượng các lĩnh vực", lines: FOCUS_AREAS.map((a, i) => `${a.title} (nhà ${a.houses.join(", ")}): ${Math.round((byArea[i] / total) * 100)}%.`).concat(areaTitle ? [`Nhấn mạnh nhất: ${areaTitle}.`] : []) });
   }
-  return { lead: "Để hiểu chính mình, hãy bắt đầu từ những gì thể hiện ra bên ngoài — thân thể và khí chất; đi sâu vào bản ngã và linh hồn; rồi chạm đến thế giới tâm trí và cảm xúc bên trong.", parts, highlights, summary, basis };
+  basis.push({ h: "Căn cứ của Bức tranh tổng thể", lines: core.why });
+  const lead = L !== null
+    ? "Mình đọc ba điểm gốc như ba tầng của cùng một con người: Cung Mọc cho biết cách bạn bước vào một tình huống mới, Mặt Trời cho biết điều bạn coi trọng và muốn theo đuổi, còn Mặt Trăng cho biết lòng bạn cảm nhận ra sao và điều gì giúp bạn yên lại."
+    : "Mình đọc hai điểm gốc không phụ thuộc vào giờ sinh: Mặt Trời cho biết điều bạn coi trọng và muốn theo đuổi, còn Mặt Trăng cho biết lòng bạn cảm nhận ra sao và điều gì giúp bạn yên lại.";
+  return { lead, parts, highlights, summary, basis };
 }

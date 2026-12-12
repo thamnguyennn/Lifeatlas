@@ -329,7 +329,7 @@ test("Tổng quan v5: outside in (3 parts, 2–3 paragraphs), highlights in 1–
   const r = tcLetter(1993, 2, 18, 14, 35, { windowMin: 5 });
   const X = r.overview.explore;
   assert.deepEqual(X.parts.map((p) => p.key), ["lagna", "sun", "moon"]);
-  assert.deepEqual(X.parts.map((p) => p.role), ["Thân thể & Khí chất", "Bản ngã & Linh hồn", "Tâm trí & Cảm xúc"]);
+  assert.deepEqual(X.parts.map((p) => p.role), ["Cách bạn bước vào điều mới", "Điều bạn coi trọng và theo đuổi", "Cách lòng bạn cảm và hồi lại"]);
   for (const p of X.parts) assert.ok(p.paragraphs.length >= 2 && p.paragraphs.length <= 3, `${p.key}: ${p.paragraphs.length}`);
   assert.deepEqual(X.highlights.map((h) => h.key), ["elements", "planets", "areas"]);
   for (const h of X.highlights) assert.ok((h.text.match(/[.!?](\s|$)/g) ?? []).length <= (h.key === "elements" ? 9 : 2), h.text);
@@ -410,6 +410,55 @@ test("house 7 and house 10 are cross-checked against D9 and D10 in the folded st
   const r = compose(computeNatal(SAMPLE[0], 16.46, 107.59), NOW, { name: "A", windowMin: 5 });
   assert.ok(r.houses[6].basis[3].lines.some((l) => l.startsWith("D9:")));
   assert.ok(r.houses[9].basis[3].lines.some((l) => l.startsWith("D10:")));
+});
+
+console.log("v4.4: three layers, one question each, and one core insight");
+test("each part answers its own question: entry and first impression, values and choices, feelings, safety and recovery", () => {
+  for (const ms of SAMPLE) {
+    const X = compose(computeNatal(ms, 16.46, 107.59), NOW, { name: "A", windowMin: 5 }).overview.explore;
+    const get = (k: string) => X.parts.find((p) => p.key === k)?.paragraphs.join(" ") ?? "";
+    if (X.parts.some((p) => p.key === "lagna")) assert.match(get("lagna"), /(tình huống mới|nơi mới|việc mới|điều mới|người lạ)/);
+    assert.match(get("sun"), /Điều bạn coi trọng/);
+    assert.match(get("sun"), /(chọn|lựa chọn)/);
+    assert.match(get("moon"), /an tâm/);
+    assert.match(get("moon"), /căng thẳng/);
+  }
+});
+test("a trait shared by two layers is said once, then only from its new angle (Taurus Sun with Capricorn Moon: stability)", () => {
+  let found = 0;
+  for (let d = 0; d < 30 && !found; d++) {
+    const n = computeNatal(Date.UTC(1990, 4, 16 + d, 6, 0), 16.46, 107.59);
+    if (n.grahas.sun.sign !== 1 || n.grahas.moon.sign !== 9) continue;
+    found++;
+    const X = compose(n, NOW, { name: "A", windowMin: 5 }).overview.explore;
+    const moon = X.parts.find((p) => p.key === "moon")!;
+    assert.match(moon.paragraphs[0], /^Cũng là chuyện ổn định, nhưng ở Mặt Trời đó là .+; còn ở đây, nó nằm trong đời sống tình cảm/);
+    assert.ok(moon.details.some((x) => x.includes("Cùng chủ đề")));
+  }
+  assert.equal(found, 1);
+});
+test("Bức tranh tổng thể: one core insight with an everyday picture, never a recap of the three parts", () => {
+  const syl = (t: string) => new Set(t.toLowerCase().replace(/[.,:;!?()]/g, " ").split(/\s+/).filter((w) => w.length > 2));
+  for (const ms of SAMPLE) {
+    const X = compose(computeNatal(ms, 16.46, 107.59), NOW, { name: "A", windowMin: 5 }).overview.explore;
+    const partS = X.parts.flatMap((p) => p.paragraphs).flatMap((t) => t.split(/(?<=[.!?])\s+/));
+    const sumS = X.summary.split(/(?<=[.!?])\s+/);
+    assert.ok(sumS.length >= 3 && sumS.length <= 7, `${sumS.length} câu`);
+    assert.match(X.summary, /^(Giờ sinh của bạn nằm sát .+?\. )?Điều (đáng chú ý|nổi bật) nhất là/);
+    assert.match(X.summary, /(Chẳng hạn|Trong đời thường|Bạn chịu đựng tốt)/);
+    for (const a of sumS) for (const b of partS) {
+      const A = syl(a), B = syl(b); let k = 0; for (const w of A) if (B.has(w)) k++;
+      assert.ok(k / Math.max(1, Math.min(A.size, B.size)) < 0.7, `kết lặp ý: ${a} ~ ${b}`);
+    }
+    assert.ok(!/Người mới gặp thường thấy|Điểm tựa lớn nhất|Điều nên nhớ/.test(X.summary));
+    const why = X.basis.find((b) => b.h === "Căn cứ của Bức tranh tổng thể")!;
+    assert.ok(why && why.lines.length >= 1 && /→/.test(why.lines[0]));
+  }
+});
+test("without a birth time the ending says what it cannot see and uses only the Sun and the Moon", () => {
+  const X = compose(computeNatal(SAMPLE[0], 16.46, 107.59), NOW, { name: "A", noTime: true }).overview.explore;
+  assert.match(X.summary, /^Vì chưa có giờ sinh, mình chưa đọc được Cung Mọc/);
+  assert.ok(!/cách bạn bước vào việc/.test(X.summary.split(/(?<=[.!?])\s+/).slice(1).join(" ")));
 });
 
 console.log("v4.2: overview portrait and house 1 ownership");
